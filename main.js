@@ -9,7 +9,7 @@ const clock = new THREE.Clock();
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x88ccee);
-scene.fog = new THREE.Fog(0x88ccee, 0, 50);
+scene.fog = new THREE.Fog(0x88ccee, 0, 120);
 
 const camera = new THREE.PerspectiveCamera(
   75,
@@ -19,46 +19,52 @@ const camera = new THREE.PerspectiveCamera(
 );
 camera.rotation.order = 'YXZ';
 
-// Luces
-const fillLight1 = new THREE.HemisphereLight(0x4488bb, 0x002244, 0.5);
+// ===== LUCES =====
+const fillLight1 = new THREE.HemisphereLight(0x4488bb, 0x002244, 0.6);
 scene.add(fillLight1);
 
-const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
-directionalLight.position.set(-5, 25, -1);
+const directionalLight = new THREE.DirectionalLight(0xffffff, 1);
+directionalLight.position.set(-10, 30, 10);
 directionalLight.castShadow = true;
 
 directionalLight.shadow.camera.near = 0.01;
 directionalLight.shadow.camera.far = 500;
-directionalLight.shadow.camera.right = 30;
-directionalLight.shadow.camera.left = -30;
-directionalLight.shadow.camera.top = 30;
-directionalLight.shadow.camera.bottom = -30;
-directionalLight.shadow.mapSize.width = 1024;
-directionalLight.shadow.mapSize.height = 1024;
+directionalLight.shadow.camera.right = 80;
+directionalLight.shadow.camera.left = -80;
+directionalLight.shadow.camera.top = 80;
+directionalLight.shadow.camera.bottom = -80;
+directionalLight.shadow.mapSize.width = 2048;
+directionalLight.shadow.mapSize.height = 2048;
 
 scene.add(directionalLight);
 
+// ===== RENDER =====
 const container = document.body;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.VSMShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 container.appendChild(renderer.domElement);
 
+// ===== STATS =====
 const stats = new Stats();
 stats.dom.style.position = 'absolute';
 stats.dom.style.top = '0px';
 container.appendChild(stats.dom);
 
-// Mundo y jugador
+// ===== CONSTANTES =====
+const GRAVITY = 25;
+const STEPS_PER_FRAME = 5;
+
+// ===== MUNDO Y JUGADOR =====
 const worldOctree = new Octree();
 
 const playerCollider = new Capsule(
   new THREE.Vector3(0, 0.35, 0),
-  new THREE.Vector3(0, 1, 0),
+  new THREE.Vector3(0, 1.0, 0),
   0.35
 );
 
@@ -116,20 +122,45 @@ document.body.addEventListener('mousemove', (event) => {
     camera.rotation.y -= event.movementX / 500;
     camera.rotation.x -= event.movementY / 500;
 
-    // Limitar giro vertical
     camera.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, camera.rotation.x));
   }
 });
 
-// ===== CARGA DEL MAPA =====
+// ===== CARGA DEL ESCENARIO GLTF =====
 const loader = new GLTFLoader();
 
-loader.load('./models/collision-world.glb', (gltf) => {
-  scene.add(gltf.scene);
-  worldOctree.fromGraphNode(gltf.scene);
-});
+loader.load(
+  './models/desert-arena/scene.gltf',
+  (gltf) => {
+    const world = gltf.scene;
 
-// ===== FÍSICA JUGADOR =====
+    world.scale.set(1, 1, 1);
+    world.position.set(0, 0, 0);
+    world.rotation.set(0, 0, 0);
+
+    world.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+
+        if (child.material) {
+          child.material.side = THREE.FrontSide;
+        }
+      }
+    });
+
+    scene.add(world);
+    worldOctree.fromGraphNode(world);
+
+    console.log('Escenario cargado correctamente');
+  },
+  undefined,
+  (error) => {
+    console.error('Error al cargar el escenario GLTF:', error);
+  }
+);
+
+// ===== FÍSICA DEL JUGADOR =====
 function playerCollisions() {
   const result = worldOctree.capsuleIntersect(playerCollider);
 
@@ -153,7 +184,7 @@ function updatePlayer(deltaTime) {
   let damping = Math.exp(-4 * deltaTime) - 1;
 
   if (!playerOnFloor) {
-    playerVelocity.y -= 25 * deltaTime;
+    playerVelocity.y -= GRAVITY * deltaTime;
     damping *= 0.1;
   }
 
@@ -206,15 +237,17 @@ function getSideVector() {
   return playerDirection;
 }
 
-
+// ===== BOLAS =====
 function throwBall() {
   const sphere = spheres[sphereIdx];
 
   camera.getWorldDirection(playerDirection);
 
-  sphere.collider.center.copy(playerCollider.end).addScaledVector(playerDirection, 1.5);
+  sphere.collider.center
+    .copy(playerCollider.end)
+    .addScaledVector(playerDirection, 1.5);
 
-  const impulse = 15 + 30 * (1 - Math.exp((mouseTime - performance.now()) * 0.001));
+  const impulse = 12;
 
   sphere.velocity.copy(playerDirection).multiplyScalar(impulse);
   sphere.velocity.addScaledVector(playerVelocity, 2);
@@ -244,33 +277,38 @@ function spheresCollisions() {
         s1.velocity.add(v2).sub(v1);
         s2.velocity.add(v1).sub(v2);
 
-        const d = (r - Math.sqrt(d2)) / 2;
+        const distance = Math.sqrt(d2) || 0.0001;
+        const correction = (r - distance) / 2;
 
-        s1.collider.center.addScaledVector(normal, d);
-        s2.collider.center.addScaledVector(normal, -d);
+        s1.collider.center.addScaledVector(normal, correction);
+        s2.collider.center.addScaledVector(normal, -correction);
       }
     }
   }
 }
 
 function updateSpheres(deltaTime) {
-  spheres.forEach((sphere) => {
+  for (const sphere of spheres) {
     sphere.collider.center.addScaledVector(sphere.velocity, deltaTime);
 
     const result = worldOctree.sphereIntersect(sphere.collider);
 
     if (result) {
-      sphere.velocity.addScaledVector(result.normal, -result.normal.dot(sphere.velocity) * 1.5);
-      sphere.collider.center.add(result.normal.multiplyScalar(result.depth));
+      sphere.collider.center.add(result.normal.clone().multiplyScalar(result.depth));
+
+      const velocityAlongNormal = result.normal.dot(sphere.velocity);
+      if (velocityAlongNormal < 0) {
+        sphere.velocity.addScaledVector(result.normal, -1.5 * velocityAlongNormal);
+      }
     } else {
-      sphere.velocity.y -= 25 * deltaTime;
+      sphere.velocity.y -= GRAVITY * deltaTime;
     }
 
     const damping = Math.exp(-1.5 * deltaTime) - 1;
     sphere.velocity.addScaledVector(sphere.velocity, damping);
 
     sphere.mesh.position.copy(sphere.collider.center);
-  });
+  }
 
   spheresCollisions();
 }
@@ -279,9 +317,13 @@ function updateSpheres(deltaTime) {
 function animate() {
   const deltaTime = Math.min(0.05, clock.getDelta());
 
-  controls(deltaTime);
-  updatePlayer(deltaTime);
-  updateSpheres(deltaTime);
+  for (let i = 0; i < STEPS_PER_FRAME; i++) {
+    const stepTime = deltaTime / STEPS_PER_FRAME;
+
+    controls(stepTime);
+    updatePlayer(stepTime);
+    updateSpheres(stepTime);
+  }
 
   renderer.render(scene, camera);
   stats.update();
